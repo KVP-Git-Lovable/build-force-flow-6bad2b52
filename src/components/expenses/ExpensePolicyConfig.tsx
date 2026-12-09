@@ -1,5 +1,7 @@
-import { useEffect, useState, useCallback } from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { format } from "date-fns";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -7,15 +9,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Save, Loader2, Car, Utensils, Receipt, Tags, GitBranch, Scale, Plus, Trash2, Pencil, ChevronDown, ChevronUp, Navigation, Info } from "lucide-react";
+import { Save, Loader2, Car, Utensils, Tags, GitBranch, Scale, Plus, Trash2, Pencil, ChevronDown, ChevronUp, Navigation, Info } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import OverrideTable, { type OverrideEntry } from "./OverrideTable";
 import ExpenseGroupsInline, { type ExpenseGroup } from "./ExpenseGroupsInline";
-import TaRateHistory from "./TaRateHistory";
+import TaPolicyCard from "./TaPolicyCard";
+import VehicleTaCard from "./VehicleTaCard";
 
 
 interface ExpenseConfig {
@@ -26,6 +29,7 @@ interface ExpenseConfig {
   fixed_da_amount: number;
   da_calculation_basis: "per_day" | "per_half_day";
   da_applicable: boolean;
+  ta_default_enabled: boolean;
 }
 interface PolicyRow {
   id: string;
@@ -33,13 +37,25 @@ interface PolicyRow {
   max_additional_expense_per_month: number;
   require_bill_above_amount: number;
 }
+type Dist = "same_for_all" | "custom";
+const DA_DISTRIBUTIONS: readonly SegmentedOption<Dist>[] = [
+  { value: "same_for_all", label: "Same Policy for all" },
+  { value: "custom", label: "Custom Policy Per User/Team" },
+];
+
 interface Category { id: string; name: string; receipt_required_above: number | null; auto_approval_limit: number | null; is_active: boolean; }
 interface Workflow { id: string; name: string; approval_type: string; steps: number; is_default: boolean; is_active: boolean; }
 interface Rule { id: string; rule_name: string; condition_type: string; min_amount: number | null; max_amount: number | null; workflow_id: string; priority: number; is_active: boolean; }
 
 export default function ExpensePolicyConfig() {
+  const queryClient = useQueryClient();
   const [config, setConfig] = useState<ExpenseConfig | null>(null);
   const [policy, setPolicy] = useState<PolicyRow | null>(null);
+  // Last saved values, so unsaved edits can be counted and discarded.
+  const [savedConfig, setSavedConfig] = useState<ExpenseConfig | null>(null);
+  const [savedPolicy, setSavedPolicy] = useState<PolicyRow | null>(null);
+  const taMethodSync = useRef<(() => Promise<void>) | null>(null);
+  const registerTaMethodSync = useCallback((sync: () => Promise<void>) => { taMethodSync.current = sync; }, []);
   const [categories, setCategories] = useState<Category[]>([]);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [rules, setRules] = useState<Rule[]>([]);
@@ -88,14 +104,19 @@ export default function ExpensePolicyConfig() {
       } as any).select().single();
       cfgRow = created;
     }
-    if (cfgRow) setConfig({
-      id: cfgRow.id, ta_type: cfgRow.ta_type || "from_gps",
-      fixed_ta_amount: Number(cfgRow.fixed_ta_amount || 0),
-      ta_per_km_rate: Number(cfgRow.ta_per_km_rate || 0),
-      fixed_da_amount: Number(cfgRow.fixed_da_amount || 0),
-      da_calculation_basis: cfgRow.da_calculation_basis || "per_day",
-      da_applicable: cfgRow.da_applicable !== false,
-    });
+    if (cfgRow) {
+      const loadedConfig: ExpenseConfig = {
+        id: cfgRow.id, ta_type: cfgRow.ta_type || "from_gps",
+        fixed_ta_amount: Number(cfgRow.fixed_ta_amount || 0),
+        ta_per_km_rate: Number(cfgRow.ta_per_km_rate || 0),
+        fixed_da_amount: Number(cfgRow.fixed_da_amount || 0),
+        da_calculation_basis: cfgRow.da_calculation_basis || "per_day",
+        da_applicable: cfgRow.da_applicable !== false,
+        ta_default_enabled: cfgRow.ta_default_enabled !== false,
+      };
+      setConfig(loadedConfig);
+      setSavedConfig(loadedConfig);
+    }
 
     // policy
     let polRow: any = pol.data;
@@ -103,12 +124,16 @@ export default function ExpensePolicyConfig() {
       const { data: created } = await supabase.from("expense_policy").insert({} as any).select().single();
       polRow = created;
     }
-    if (polRow) setPolicy({
-      id: polRow.id,
-      max_additional_expense_per_day: Number(polRow.max_additional_expense_per_day || 0),
-      max_additional_expense_per_month: Number(polRow.max_additional_expense_per_month || 0),
-      require_bill_above_amount: Number(polRow.require_bill_above_amount ?? 500),
-    });
+    if (polRow) {
+      const loadedPolicy: PolicyRow = {
+        id: polRow.id,
+        max_additional_expense_per_day: Number(polRow.max_additional_expense_per_day || 0),
+        max_additional_expense_per_month: Number(polRow.max_additional_expense_per_month || 0),
+        require_bill_above_amount: Number(polRow.require_bill_above_amount ?? 500),
+      };
+      setPolicy(loadedPolicy);
+      setSavedPolicy(loadedPolicy);
+    }
 
     setCategories((cats.data || []) as Category[]);
     setWorkflows((wfs.data || []) as Workflow[]);
@@ -146,9 +171,64 @@ export default function ExpensePolicyConfig() {
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
+  // Keeps the top-level "Per KM Rate" field as the single control for the
+  // org-wide rate, while still recording every change in ta_rate_history —
+  // so editing it here can never silently bypass the rate-history log.
+  const syncTaRateHistory = async (newRate: number) => {
+    const today = format(new Date(), "yyyy-MM-dd");
+    const { data: rows, error: fetchErr } = await supabase
+      .from("ta_rate_history" as any)
+      .select("id, per_km_rate, effective_from, effective_to")
+      .order("effective_from", { ascending: false });
+    if (fetchErr) { toast.error("Could not check rate history"); return; }
+
+    const history = (rows || []) as any[];
+    const active = history.find((r) => r.effective_from <= today && (!r.effective_to || r.effective_to >= today));
+
+    if (active && Number(active.per_km_rate) === newRate) return; // unchanged
+
+    if (active && active.effective_from === today) {
+      // Already a row for today (e.g. added via "Add Rate" earlier today) — update it in place.
+      const { error } = await supabase.from("ta_rate_history" as any).update({ per_km_rate: newRate }).eq("id", active.id);
+      if (error) { toast.error("Could not update today's rate"); return; }
+    } else {
+      if (active) {
+        const end = new Date(`${today}T00:00:00`);
+        end.setDate(end.getDate() - 1);
+        const { error } = await supabase
+          .from("ta_rate_history" as any)
+          .update({ effective_to: format(end, "yyyy-MM-dd") })
+          .eq("id", active.id);
+        if (error) { toast.error("Could not close previous rate"); return; }
+      }
+      const { error } = await supabase
+        .from("ta_rate_history" as any)
+        .insert({ per_km_rate: newRate, effective_from: today, note: "Updated from Policy Configuration" } as any);
+      if (error) { toast.error("Could not record rate history"); return; }
+    }
+    queryClient.invalidateQueries({ queryKey: ["ta-rate-history"] });
+  };
+
+  // Everything else on this page saves on the spot; only config + policy are
+  // held back until Save, so those are the only fields that can be "unsaved".
+  const dirtyCount = useMemo(() => {
+    if (!config || !policy || !savedConfig || !savedPolicy) return 0;
+    const changed = <T extends object>(a: T, b: T) =>
+      (Object.keys(a) as (keyof T)[]).filter((k) => String(k) !== "id" && a[k] !== b[k]).length;
+    return changed(config, savedConfig) + changed(policy, savedPolicy);
+  }, [config, policy, savedConfig, savedPolicy]);
+
+  const discardChanges = () => {
+    setConfig(savedConfig);
+    setPolicy(savedPolicy);
+  };
+
   const saveConfigAndPolicy = async () => {
     if (!config || !policy) return;
     setSaving(true);
+    if (config.ta_type === "from_gps") {
+      await syncTaRateHistory(config.ta_per_km_rate);
+    }
     const [cfgRes, polRes] = await Promise.all([
       supabase.from("expense_master_config" as any).update({
         ta_type: config.ta_type,
@@ -157,6 +237,7 @@ export default function ExpensePolicyConfig() {
         fixed_da_amount: config.fixed_da_amount,
         da_calculation_basis: config.da_calculation_basis,
         da_applicable: config.da_applicable,
+        ta_default_enabled: config.ta_default_enabled,
       }).eq("id", config.id),
       supabase.from("expense_policy").update({
         max_additional_expense_per_day: policy.max_additional_expense_per_day,
@@ -164,8 +245,18 @@ export default function ExpensePolicyConfig() {
         require_bill_above_amount: policy.require_bill_above_amount,
       } as any).eq("id", policy.id),
     ]);
+    if (!cfgRes.error && !polRes.error) {
+      // Custom TA rows store their own ta_type — keep them in step with the config.
+      await taMethodSync.current?.();
+    }
     setSaving(false);
-    if (cfgRes.error || polRes.error) toast.error("Failed to save"); else toast.success("Saved");
+    if (cfgRes.error || polRes.error) {
+      toast.error("Failed to save");
+      return;
+    }
+    setSavedConfig(config);
+    setSavedPolicy(policy);
+    toast.success("Saved");
   };
 
   // Overrides handlers
@@ -263,97 +354,66 @@ export default function ExpensePolicyConfig() {
   }
 
   return (
-    <div className="space-y-4">
-      {/* TA Policy */}
-      <Card className="shadow-card">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2"><Car className="h-4 w-4 text-blue-500" />Travel Allowance (TA) Policy</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="space-y-1.5">
-            <Label className="text-xs">TA Calculation Method</Label>
-            <Select value={config.ta_type} onValueChange={(v: any) => setConfig({ ...config, ta_type: v })}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="from_gps">From GPS Tracking</SelectItem>
-                <SelectItem value="fixed">Fixed Amount</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="rounded-md border bg-muted/30 p-3 space-y-2">
-            {config.ta_type === "from_gps" ? (
-              <>
-                <p className="text-xs text-muted-foreground flex items-start gap-1.5">
-                  <Navigation className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-                  <span>TA is auto-calculated from GPS kilometers traveled per day: <strong className="text-foreground">TA = Total KM × Per KM Rate</strong>.</span>
-                </p>
-                <div className="space-y-1">
-                  <Label className="text-xs">Per KM Rate (₹) *</Label>
-                  <Input type="number" min="0" step="0.5" value={config.ta_per_km_rate}
-                    onChange={(e) => setConfig({ ...config, ta_per_km_rate: Number(e.target.value) })} className="max-w-[200px]" />
-                  <p className="text-[11px] text-muted-foreground">Example: If rate is ₹8/km and user travels 45 km, TA = ₹360</p>
-                </div>
-                <TaRateHistory onCurrentRateChange={(r) => setConfig((c) => (c ? { ...c, ta_per_km_rate: r } : c))} />
-
-              </>
-            ) : (
-              <div className="space-y-1">
-                <Label className="text-xs">Fixed TA Amount (₹ per day)</Label>
-                <Input type="number" min="0" value={config.fixed_ta_amount}
-                  onChange={(e) => setConfig({ ...config, fixed_ta_amount: Number(e.target.value) })} className="max-w-[200px]" />
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <Label className="text-xs">Distribution</Label>
-            <RadioGroup value={taDist} onValueChange={(v: any) => setTaDist(v)} className="flex gap-4">
-              <div className="flex items-center gap-2"><RadioGroupItem value="same_for_all" id="ta-same" /><Label htmlFor="ta-same" className="text-xs">Same for all</Label></div>
-              <div className="flex items-center gap-2"><RadioGroupItem value="custom" id="ta-custom" /><Label htmlFor="ta-custom" className="text-xs">Custom per user/team</Label></div>
-            </RadioGroup>
-          </div>
-
-          {taDist === "custom" && (
-            <>
-              <OverrideTable field="ta" overrides={taOverrides}
-                defaultAmount={config.ta_type === "from_gps" ? config.ta_per_km_rate : config.fixed_ta_amount}
-                unitLabel={config.ta_type === "from_gps" ? "/km" : ""}
-                onAdd={(t, id, name) => addOverride("ta", t, id, name)}
-                onUpdateAmount={(id, amt) => updateOverride("ta", id, amt)}
-                onDelete={(e) => deleteOverride("ta", e)} />
-              <ExpenseGroupsInline field="ta" groups={groups} reload={fetchAll} />
-            </>
-          )}
-        </CardContent>
-      </Card>
+    <div className="space-y-8 pb-4">
+      <div className="space-y-4">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Allowance policies</h2>
+      {/* Travel Allowance */}
+      <TaPolicyCard
+        method={config.ta_type}
+        onMethodChange={(m) => setConfig({ ...config, ta_type: m })}
+        defaultRate={config.ta_per_km_rate}
+        defaultFixed={config.fixed_ta_amount}
+        onDefaultRateChange={(n) => setConfig((c) => (c ? { ...c, ta_per_km_rate: n } : c))}
+        onDefaultFixedChange={(n) => setConfig((c) => (c ? { ...c, fixed_ta_amount: n } : c))}
+        defaultEnabled={config.ta_default_enabled}
+        onDefaultEnabledChange={(v) => setConfig((c) => (c ? { ...c, ta_default_enabled: v } : c))}
+        dist={taDist}
+        onDistChange={setTaDist}
+        overrides={taOverrides}
+        onAddOverride={(t, id, name) => addOverride("ta", t, id, name)}
+        onUpdateOverride={(id, amt) => updateOverride("ta", id, amt)}
+        onDeleteOverride={(e) => deleteOverride("ta", e)}
+        onRegisterMethodSync={registerTaMethodSync}
+      />
+      <VehicleTaCard
+        method={config.ta_type}
+        onMethodChange={(method) => setConfig({ ...config, ta_type: method })}
+        defaultRate={config.ta_per_km_rate}
+        defaultFixed={config.fixed_ta_amount}
+        onDefaultRateChange={(rate) => setConfig({ ...config, ta_per_km_rate: rate })}
+        onDefaultFixedChange={(amount) => setConfig({ ...config, fixed_ta_amount: amount })}
+      />
 
       {/* DA Policy */}
-      <Card className="shadow-card">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2"><Utensils className="h-4 w-4 text-emerald-500" />Daily Allowance (DA) Policy</CardTitle>
+      <Card className="overflow-hidden border-border/70 shadow-card">
+        <CardHeader className="flex flex-row items-center gap-3 space-y-0 border-b border-border/60 bg-muted/30 px-5 py-4 sm:px-7">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary"><Utensils className="h-5 w-5" /></span>
+          <div className="min-w-0">
+            <CardTitle className="text-lg">Daily Allowance (DA) Policy</CardTitle>
+            <CardDescription className="mt-0.5">Control daily allowance availability, value, and calculation basis.</CardDescription>
+          </div>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex items-center justify-between rounded-md border p-3">
+        <CardContent className="space-y-5 p-5 sm:p-7">
+          <div className="flex flex-col gap-3 rounded-md border border-border/70 bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <Label className="text-xs font-medium">DA applicable</Label>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-sm font-medium text-foreground">DA applicable</p>
+              <p className="mt-0.5 text-sm text-muted-foreground">
                 If turned off, Daily Allowance is hidden everywhere in the Expenses module.
               </p>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">{config.da_applicable ? "Yes" : "No"}</span>
+              <span className="text-sm text-muted-foreground">{config.da_applicable ? "Yes" : "No"}</span>
               <Switch checked={config.da_applicable}
                 onCheckedChange={(v) => setConfig({ ...config, da_applicable: v })} />
             </div>
           </div>
 
           {config.da_applicable && (<>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1"><Label className="text-xs">DA Amount (₹)</Label>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">DA Amount (₹)</Label>
               <Input type="number" min="0" value={config.fixed_da_amount}
                 onChange={(e) => setConfig({ ...config, fixed_da_amount: Number(e.target.value) })} /></div>
-            <div className="space-y-1"><Label className="text-xs">Calculation Basis</Label>
+            <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Calculation Basis</Label>
               <Select value={config.da_calculation_basis} onValueChange={(v: any) => setConfig({ ...config, da_calculation_basis: v })}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -365,12 +425,16 @@ export default function ExpensePolicyConfig() {
           </div>
 
 
-          <div className="space-y-1.5">
-            <Label className="text-xs">Distribution</Label>
-            <RadioGroup value={daDist} onValueChange={(v: any) => setDaDist(v)} className="flex gap-4">
-              <div className="flex items-center gap-2"><RadioGroupItem value="same_for_all" id="da-same" /><Label htmlFor="da-same" className="text-xs">Same for all</Label></div>
-              <div className="flex items-center gap-2"><RadioGroupItem value="custom" id="da-custom" /><Label htmlFor="da-custom" className="text-xs">Custom per user/team</Label></div>
-            </RadioGroup>
+          <div className="grid gap-3 lg:grid-cols-[minmax(260px,0.8fr)_minmax(360px,1.2fr)] lg:items-center">
+            <div><p className="text-sm font-medium text-foreground">Distribution</p><p className="mt-0.5 text-sm text-muted-foreground">Apply one policy to everyone or define exceptions.</p></div>
+            <SegmentedControl
+              idPrefix="da-dist"
+              label="DA distribution"
+              value={daDist}
+              onValueChange={(v) => setDaDist(v)}
+              options={DA_DISTRIBUTIONS}
+              className="justify-self-start"
+            />
           </div>
 
           {daDist === "custom" && (
@@ -387,49 +451,24 @@ export default function ExpensePolicyConfig() {
         </CardContent>
       </Card>
 
-      {/* Additional Expenses Policy */}
-      <Card className="shadow-card">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2"><Receipt className="h-4 w-4 text-fuchsia-500" />Additional Expenses Policy</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="space-y-1">
-              <Label className="text-xs">Max per Day (₹)</Label>
-              <Input type="number" min="0" value={policy.max_additional_expense_per_day}
-                onChange={(e) => setPolicy({ ...policy, max_additional_expense_per_day: Number(e.target.value) })} />
-              <p className="text-[11px] text-muted-foreground">0 = no limit</p>
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Max per Month (₹)</Label>
-              <Input type="number" min="0" value={policy.max_additional_expense_per_month}
-                onChange={(e) => setPolicy({ ...policy, max_additional_expense_per_month: Number(e.target.value) })} />
-              <p className="text-[11px] text-muted-foreground">0 = no limit</p>
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Bill Required Above (₹)</Label>
-              <Input type="number" min="0" value={policy.require_bill_above_amount}
-                onChange={(e) => setPolicy({ ...policy, require_bill_above_amount: Number(e.target.value) })} />
-              <p className="text-[11px] text-muted-foreground">Mandatory bill above this amount</p>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      <div className="flex justify-end">
-        <Button onClick={saveConfigAndPolicy} disabled={saving}>
-          {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
-          Save Policies
-        </Button>
       </div>
 
+      <div className="space-y-4 pt-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Claims and approvals</h2>
+
       {/* Categories */}
-      <Card className="shadow-card">
-        <CardHeader className="flex flex-row items-center justify-between pb-3">
-          <CardTitle className="text-base flex items-center gap-2"><Tags className="h-4 w-4 text-orange-500" />Expense Categories</CardTitle>
-          <Button size="sm" onClick={openAddCat}><Plus className="h-4 w-4 mr-1" />Add</Button>
+      <Card className="overflow-hidden border-border/70 shadow-card">
+        <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0 border-b border-border/60 bg-muted/30 px-5 py-4 sm:px-7">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary"><Tags className="h-5 w-5" /></span>
+            <div className="min-w-0">
+              <CardTitle className="text-lg">Expense Categories</CardTitle>
+              <CardDescription className="mt-0.5">Control receipt and automatic approval rules by category.</CardDescription>
+            </div>
+          </div>
+          <Button size="sm" className="shrink-0" onClick={openAddCat}><Plus className="h-4 w-4 mr-1" />Add</Button>
         </CardHeader>
-        <CardContent className="overflow-x-auto">
+        <CardContent className="overflow-x-auto p-4 sm:p-6">
           <Table>
             <TableHeader><TableRow>
               <TableHead>Name</TableHead><TableHead>Receipt above</TableHead><TableHead>Auto-approve up to</TableHead><TableHead>Active</TableHead><TableHead></TableHead>
@@ -456,16 +495,37 @@ export default function ExpensePolicyConfig() {
       </Card>
 
       {/* Approval Workflows */}
-      <Card className="shadow-card">
-        <CardHeader className="flex flex-row items-center justify-between pb-3">
-          <CardTitle className="text-base flex items-center gap-2"><GitBranch className="h-4 w-4 text-violet-500" />Approval Workflows</CardTitle>
-          <Button size="sm" onClick={openAddWf}><Plus className="h-4 w-4 mr-1" />Add</Button>
+      <Card className="overflow-hidden border-border/70 shadow-card">
+        <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0 border-b border-border/60 bg-muted/30 px-5 py-4 sm:px-7">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary"><GitBranch className="h-5 w-5" /></span>
+            <div className="min-w-0">
+              <CardTitle className="text-lg">Approval Workflows</CardTitle>
+              <CardDescription className="mt-0.5">Define the review sequences, and the rules that pick one for a claim.</CardDescription>
+            </div>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            <Button size="sm" variant="outline" onClick={openAddWf}><Plus className="h-4 w-4 mr-1" />Workflow</Button>
+            <Button size="sm" onClick={() => setShowRuleForm(true)}><Plus className="h-4 w-4 mr-1" />Rule</Button>
+          </div>
         </CardHeader>
-        <CardContent className="space-y-2">
+        <CardContent className="space-y-2 p-4 sm:p-6">
+          {/* Nothing reads these tables yet: approval is a single decision by a
+              manager or admin. Saying so beats letting an admin believe they
+              have configured routing that is not in force. */}
+          <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-sm">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+            <p className="text-muted-foreground">
+              <span className="font-medium text-foreground">Not in force yet.</span>{" "}
+              Claims today are approved in one step by the reporting manager or an admin.
+              Workflows and rules saved here are stored but not yet applied.
+            </p>
+          </div>
+          <p className="pt-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Workflows</p>
           {workflows.map((wf) => (
             <Collapsible key={wf.id} open={expandedWf === wf.id} onOpenChange={() => setExpandedWf(expandedWf === wf.id ? null : wf.id)}>
               <CollapsibleTrigger className="w-full">
-                <div className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/50 transition-colors">
+                <div className="flex items-center justify-between rounded-md border p-3 transition-colors hover:bg-muted/50">
                   <div className="flex items-center gap-3 flex-wrap">
                     <span className="font-medium">{wf.name}</span>
                     <Badge variant="secondary" className="text-xs">{wf.approval_type === "sequential" ? "Sequential" : "Parallel"}</Badge>
@@ -484,34 +544,30 @@ export default function ExpensePolicyConfig() {
             </Collapsible>
           ))}
           {!workflows.length && <p className="text-center text-muted-foreground py-6 text-sm">No workflows configured.</p>}
-        </CardContent>
-      </Card>
 
-      {/* Approval Rules */}
-      <Card className="shadow-card">
-        <CardHeader className="flex flex-row items-center justify-between pb-3">
-          <CardTitle className="text-base flex items-center gap-2"><Scale className="h-4 w-4 text-teal-500" />Approval Rules</CardTitle>
-          <Button size="sm" onClick={() => setShowRuleForm(true)}><Plus className="h-4 w-4 mr-1" />Add Rule</Button>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <p className="text-xs text-muted-foreground flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5" />Rules are checked in priority order (lowest first). First match wins.</p>
+          {/* Rules sit with the workflows they point at, not in a card of their own. */}
+          <div className="space-y-3 overflow-x-auto border-t border-border/60 pt-4">
+          <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <Scale className="h-3.5 w-3.5" />Rules
+          </p>
+          <p className="text-sm text-muted-foreground flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5" />Rules are checked in priority order (lowest first). First match wins.</p>
 
           {showRuleForm && (
-            <div className="border rounded-lg p-3 space-y-3 bg-muted/20">
+            <div className="space-y-4 rounded-md border border-border/70 bg-muted/20 p-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="space-y-1"><Label className="text-xs">Rule Name</Label>
+                <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Rule Name</Label>
                   <Input value={ruleForm.rule_name} onChange={(e) => setRuleForm({ ...ruleForm, rule_name: e.target.value })} /></div>
-                <div className="space-y-1"><Label className="text-xs">Workflow</Label>
+                <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Workflow</Label>
                   <Select value={ruleForm.workflow_id} onValueChange={(v) => setRuleForm({ ...ruleForm, workflow_id: v })}>
                     <SelectTrigger><SelectValue placeholder="Select workflow" /></SelectTrigger>
                     <SelectContent>{workflows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}</SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-1"><Label className="text-xs">Min Amount (₹)</Label>
+                <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Min Amount (₹)</Label>
                   <Input type="number" value={ruleForm.min_amount} onChange={(e) => setRuleForm({ ...ruleForm, min_amount: e.target.value })} /></div>
-                <div className="space-y-1"><Label className="text-xs">Max Amount (₹)</Label>
+                <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Max Amount (₹)</Label>
                   <Input type="number" value={ruleForm.max_amount} onChange={(e) => setRuleForm({ ...ruleForm, max_amount: e.target.value })} /></div>
-                <div className="space-y-1"><Label className="text-xs">Priority</Label>
+                <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Priority</Label>
                   <Input type="number" value={ruleForm.priority} onChange={(e) => setRuleForm({ ...ruleForm, priority: e.target.value })} /></div>
               </div>
               <div className="flex justify-end gap-2">
@@ -543,19 +599,41 @@ export default function ExpensePolicyConfig() {
               </TableBody>
             </Table>
           )}
+          </div>
         </CardContent>
       </Card>
+      </div>
+
+      {/* Unsaved-changes bar — only config and policy edits are deferred to Save. */}
+      {dirtyCount > 0 && (
+        <div className="sticky bottom-0 z-20 -mx-4 border-t bg-background/95 px-4 py-3 shadow-card backdrop-blur-sm sm:mx-0 sm:rounded-lg sm:border sm:px-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm font-medium" role="status">
+              {dirtyCount} unsaved change{dirtyCount === 1 ? "" : "s"}
+            </p>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={discardChanges} disabled={saving} className="flex-1 sm:flex-none">
+                Discard
+              </Button>
+              <Button onClick={saveConfigAndPolicy} disabled={saving} className="flex-1 sm:flex-none">
+                {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                Save Policies
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Category dialog */}
       <Dialog open={catDlgOpen} onOpenChange={setCatDlgOpen}>
         <DialogContent className="sm:max-w-[420px]">
           <DialogHeader><DialogTitle>{editingCat ? "Edit" : "Add"} Category</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            <div className="space-y-1"><Label className="text-xs">Name</Label>
+            <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Name</Label>
               <Input value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} /></div>
-            <div className="space-y-1"><Label className="text-xs">Receipt required above (₹)</Label>
+            <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Receipt required above (₹)</Label>
               <Input type="number" value={catForm.receipt_required_above} onChange={(e) => setCatForm({ ...catForm, receipt_required_above: e.target.value })} /></div>
-            <div className="space-y-1"><Label className="text-xs">Auto-approval limit (₹)</Label>
+            <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Auto-approval limit (₹)</Label>
               <Input type="number" value={catForm.auto_approval_limit} onChange={(e) => setCatForm({ ...catForm, auto_approval_limit: e.target.value })} /></div>
           </div>
           <DialogFooter>
@@ -570,9 +648,9 @@ export default function ExpensePolicyConfig() {
         <DialogContent className="sm:max-w-[420px]">
           <DialogHeader><DialogTitle>{editingWf ? "Edit" : "Add"} Workflow</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            <div className="space-y-1"><Label className="text-xs">Name</Label>
+            <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Name</Label>
               <Input value={wfForm.name} onChange={(e) => setWfForm({ ...wfForm, name: e.target.value })} /></div>
-            <div className="space-y-1"><Label className="text-xs">Type</Label>
+            <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Type</Label>
               <Select value={wfForm.approval_type} onValueChange={(v) => setWfForm({ ...wfForm, approval_type: v })}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -581,11 +659,11 @@ export default function ExpensePolicyConfig() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1"><Label className="text-xs">Steps</Label>
+            <div className="space-y-2"><Label className="block text-sm font-medium text-foreground">Steps</Label>
               <Input type="number" min="1" value={wfForm.steps} onChange={(e) => setWfForm({ ...wfForm, steps: Number(e.target.value) })} /></div>
             <div className="flex items-center gap-2">
               <Switch checked={wfForm.is_default} onCheckedChange={(v) => setWfForm({ ...wfForm, is_default: v })} />
-              <Label className="text-xs">Default workflow</Label>
+              <Label className="block text-sm font-medium text-foreground">Default workflow</Label>
             </div>
           </div>
           <DialogFooter>
