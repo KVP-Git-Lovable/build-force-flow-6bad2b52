@@ -6,10 +6,12 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Check, X, Clock, Loader2, IndianRupee, CheckCircle2, XCircle, Eye, ChevronLeft, ChevronRight, Users, Car, Utensils, Receipt } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useDaApplicable } from '@/hooks/useDaApplicable';
+import { resolveReceiptUrl } from '@/utils/receiptUrl';
 import { format, subMonths, addMonths, parse, endOfMonth } from 'date-fns';
 import { toast } from 'sonner';
 import RejectionReasonDialog from '@/components/RejectionReasonDialog';
 import ExpenseReportGenerator from '@/components/expenses/ExpenseReportGenerator';
+import SharedTravelFlags from '@/components/expenses/SharedTravelFlags';
 
 interface TeamExpense {
   id: string;
@@ -21,11 +23,20 @@ interface TeamExpense {
   expense_date: string;
   status: string;
   bill_url: string | null;
+  /** Set when the claim came from a public transport fare on an activity. */
+  activity_id: string | null;
   rejection_reason: string | null;
   employee_name: string;
 }
 
 export default function TeamExpenseSummary() {
+  // bill_url is a storage path in a private bucket, so it has to be signed.
+  const openReceipt = async (exp: TeamExpense) => {
+    const url = await resolveReceiptUrl(exp);
+    if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    else toast.error('Could not open the receipt');
+  };
+
   const [selectedMonth, setSelectedMonth] = useState(format(new Date(), 'yyyy-MM'));
   const [expenses, setExpenses] = useState<TeamExpense[]>([]);
   const [loading, setLoading] = useState(true);
@@ -325,7 +336,7 @@ export default function TeamExpenseSummary() {
                         </Button>
                       )}
                       {exp.bill_url && (
-                        <Button variant="ghost" size="sm" onClick={() => window.open(exp.bill_url!, '_blank')}>
+                        <Button variant="ghost" size="sm" onClick={() => openReceipt(exp)}>
                           <Eye className="h-3 w-3 mr-1" />Receipt
                         </Button>
                       )}
@@ -409,6 +420,8 @@ export default function TeamExpenseSummary() {
 
               {/* Report Generator */}
               <ExpenseReportGenerator isAdmin={isAdmin} />
+
+              <SharedTravelFlags yearMonth={selectedMonth} />
 
               {/* Per-member TA/DA/Additional breakdown */}
               <div>
