@@ -1,13 +1,12 @@
-import { Navigate, useNavigate } from "react-router-dom";
+import { Navigate } from "react-router-dom";
 import { useAdminAccess } from "@/hooks/useAdminAccess";
-import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ArrowLeft, BarChart3, Loader2, Receipt, Settings } from "lucide-react";
+import { BarChart3, Loader2, Receipt, Settings, Wallet } from "lucide-react";
 import ExpensePolicyConfig from "@/components/expenses/ExpensePolicyConfig";
 import TeamExpenseSummary from "@/components/expenses/TeamExpenseSummary";
+import PettyCashSection from "@/components/expenses/PettyCashSection";
 
 export default function AdminExpenseManagement() {
-  const navigate = useNavigate();
   const { hasAdminAccess, isLoading } = useAdminAccess();
 
   if (isLoading) {
@@ -20,29 +19,27 @@ export default function AdminExpenseManagement() {
   if (!hasAdminAccess) return <Navigate to="/" replace />;
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-primary/5 via-background to-secondary/5">
-      <div className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm border-b">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-3 sm:py-4 flex items-center gap-3">
-          <Button variant="ghost" size="sm" className="p-1.5" onClick={() => navigate("/admin-controls")}>
-            <ArrowLeft className="h-5 w-5" />
-          </Button>
-          <div className="hidden sm:flex items-center justify-center h-10 w-10 rounded-lg bg-primary/10">
-            <Receipt className="h-5 w-5 text-primary" />
+    <div className="bg-background">
+      <div className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur-sm">
+        <div className="flex items-center gap-3 px-4 py-3 sm:px-6 sm:py-4 lg:px-8">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xs border border-primary/10 bg-primary/10 shadow-card">
+            <Receipt className="h-5 w-5 text-primary" aria-hidden="true" />
           </div>
           <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl lg:text-2xl font-bold truncate">Expense Master</h1>
-            <p className="text-xs sm:text-sm text-muted-foreground hidden sm:block">
-              Manage expense policies, approvals & team productivity
+            <h1 className="truncate text-2xl font-bold">Expense Master</h1>
+            <p className="truncate text-sm text-muted-foreground">
+              Manage expense policies, approvals &amp; team productivity
             </p>
           </div>
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6">
+      <main className="px-4 py-4 sm:px-6 sm:py-6 lg:px-8">
         <Tabs defaultValue="overview" className="w-full">
-          <TabsList className="grid w-full grid-cols-2 h-10 mb-4">
-            <TabsTrigger value="overview" className="text-xs sm:text-sm gap-1.5"><BarChart3 className="h-4 w-4" />Overview</TabsTrigger>
-            <TabsTrigger value="configuration" className="text-xs sm:text-sm gap-1.5"><Settings className="h-4 w-4" />Configuration</TabsTrigger>
+          <TabsList className="mb-5 grid h-11 w-full grid-cols-3 rounded-xs bg-muted/70 p-1">
+            <TabsTrigger value="overview" className="gap-1.5 rounded-xs text-xs data-[state=active]:text-info sm:text-sm"><BarChart3 className="h-4 w-4" />Overview</TabsTrigger>
+            <TabsTrigger value="configuration" className="gap-1.5 rounded-xs text-xs data-[state=active]:text-accent sm:text-sm"><Settings className="h-4 w-4" />Configuration</TabsTrigger>
+            <TabsTrigger value="petty-cash" className="gap-1.5 rounded-xs text-xs data-[state=active]:text-success sm:text-sm"><Wallet className="h-4 w-4" />Petty Cash</TabsTrigger>
           </TabsList>
 
           <TabsContent value="overview" className="mt-0">
@@ -51,8 +48,11 @@ export default function AdminExpenseManagement() {
           <TabsContent value="configuration" className="mt-0">
             <ExpensePolicyConfig />
           </TabsContent>
+          <TabsContent value="petty-cash" className="mt-0">
+            <PettyCashSection />
+          </TabsContent>
         </Tabs>
-      </div>
+      </main>
     </div>
   );
 }
