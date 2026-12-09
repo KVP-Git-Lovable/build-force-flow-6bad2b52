@@ -93,6 +93,12 @@ export interface Activity {
   manual_distance_note?: string | null;
   manual_distance_attachments?: { url: string; name: string; at: string }[];
 
+  // Vehicle / fare / shared travel
+  vehicle_type_id?: string | null;
+  manual_fare_amount?: number | null;
+  travel_role?: string | null;
+  shared_with_activity_id?: string | null;
+  travel_group_id?: string | null;
 
   // Offline queue metadata
   _pending?: boolean;
