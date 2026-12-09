@@ -122,7 +122,7 @@ async function snapBatch(batch: RoutePoint[]): Promise<{ path: LatLng[]; meters:
 // Sanity guards for bridging a blackout: beyond these the two fixes are not a
 // plausible single road journey (flight, stale fix, day rollover) — skip them.
 const MAX_BRIDGE_METERS = 200_000;
-const MAX_BRIDGE_SPEED_KMH = 120;
+const MAX_BRIDGE_SPEED_KMH = 160;
 
 function isBridgeable(a: RoutePoint, b: RoutePoint): boolean {
   const straight = haversineMeters(a.latitude, a.longitude, b.latitude, b.longitude);
