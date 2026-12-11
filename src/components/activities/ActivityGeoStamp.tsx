@@ -4,10 +4,14 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/components/ui/use-toast";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import type { Activity as ActivityType } from "@/hooks/useActivities";
+import { addressTextMatch, geocodeCandidates } from "@/utils/geoStampMatch";
 
 type Coords = { lat: number; lng: number };
+/** approx: found through a coarser fallback lookup — fine to confirm a visit, not to reject one */
+type GeocodeResult = Coords & { approx?: boolean };
 
-const CACHE_PREFIX = "geocode:v1:";
+// v2: drops the "not found" entries that v1 saved even when the lookup had only failed.
+const CACHE_PREFIX = "geocode:v2:";
 
 function haversineKm(a: Coords, b: Coords) {
   const R = 6371;
@@ -19,7 +23,7 @@ function haversineKm(a: Coords, b: Coords) {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-async function geocode(address: string): Promise<Coords | null> {
+async function geocode(address: string): Promise<GeocodeResult | null> {
   const key = CACHE_PREFIX + address.trim().toLowerCase();
   try {
     const cached = localStorage.getItem(key);
@@ -28,18 +32,34 @@ async function geocode(address: string): Promise<Coords | null> {
       return parsed && typeof parsed.lat === "number" ? parsed : null;
     }
   } catch { /* ignore */ }
-  try {
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(address)}`
-    );
-    const json = await res.json();
-    const hit = Array.isArray(json) && json[0];
-    const coords = hit ? { lat: Number(hit.lat), lng: Number(hit.lon) } : null;
-    try { localStorage.setItem(key, JSON.stringify(coords)); } catch { /* ignore */ }
-    return coords;
-  } catch {
-    return null;
+  // Full address first; if it finds nothing, retry with coarser versions of it
+  // (spaced out to respect the public geocoder's rate limit).
+  const candidates = geocodeCandidates(address);
+  let definitive = true;
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 1100));
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(candidates[i].query)}`
+      );
+      if (!res.ok) { definitive = false; continue; }
+      const json = await res.json();
+      const hit = Array.isArray(json) && json[0];
+      if (hit) {
+        const coords: GeocodeResult = { lat: Number(hit.lat), lng: Number(hit.lon), approx: candidates[i].approx };
+        try { localStorage.setItem(key, JSON.stringify(coords)); } catch { /* ignore */ }
+        return coords;
+      }
+    } catch {
+      definitive = false;
+    }
   }
+  // Remember "no result" only when every lookup really answered — a failed
+  // request must not stick as "Not verifiable" on this device.
+  if (definitive) {
+    try { localStorage.setItem(key, JSON.stringify(null)); } catch { /* ignore */ }
+  }
+  return null;
 }
 
 async function reverseGeocode(lat: number, lng: number): Promise<string | null> {
@@ -75,7 +95,7 @@ export default function ActivityGeoStamp({ activity, className, onUpdated, compa
   const visitedAddress = override ? override.address : activity.location_address;
   const hasVisited = !!(lat && lng) || !!visitedAddress;
 
-  const [leadCoords, setLeadCoords] = useState<Coords | null>(null);
+  const [leadCoords, setLeadCoords] = useState<GeocodeResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [recapturing, setRecapturing] = useState(false);
   const [autoTried, setAutoTried] = useState(false);
@@ -154,11 +174,28 @@ export default function ActivityGeoStamp({ activity, className, onUpdated, compa
   if (!leadAddress && !hasVisited) return null;
 
 
-  const distanceKm =
+  let distanceKm =
     leadCoords && lat && lng ? haversineKm(leadCoords, { lat: Number(lat), lng: Number(lng) }) : null;
+  // A coarse fallback lookup can confirm a visit, but is too rough to call one "Not Matching".
+  if (distanceKm !== null && leadCoords?.approx && distanceKm > 1) distanceKm = null;
+  // Nothing from the map lookup: compare the lead and visited address text instead.
+  const textMatch =
+    distanceKm === null && leadAddress && visitedAddress ? addressTextMatch(leadAddress, visitedAddress) : null;
 
   let match: { icon: JSX.Element; label: string; cls: string } | null = null;
-  if (distanceKm !== null) {
+  if (textMatch === "same") {
+    match = {
+      icon: <CheckCircle2 className="h-3.5 w-3.5" />,
+      label: "Match (same address)",
+      cls: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    };
+  } else if (textMatch === "area") {
+    match = {
+      icon: <AlertTriangle className="h-3.5 w-3.5" />,
+      label: "Partial Match (same area)",
+      cls: "bg-amber-50 text-amber-700 border-amber-200",
+    };
+  } else if (distanceKm !== null) {
     if (distanceKm <= 0.5) {
       match = {
         icon: <CheckCircle2 className="h-3.5 w-3.5" />,
@@ -245,7 +282,7 @@ export default function ActivityGeoStamp({ activity, className, onUpdated, compa
         </div>
       )}
 
-      {isOwner && (distanceKm === null || distanceKm > 0.5) && (
+      {isOwner && textMatch !== "same" && (distanceKm === null || distanceKm > 0.5) && (
 
         <button
           type="button"
