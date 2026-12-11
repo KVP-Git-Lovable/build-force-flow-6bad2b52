@@ -178,9 +178,13 @@ export default function ActivityGeoStamp({ activity, className, onUpdated, compa
     leadCoords && lat && lng ? haversineKm(leadCoords, { lat: Number(lat), lng: Number(lng) }) : null;
   // A coarse fallback lookup can confirm a visit, but is too rough to call one "Not Matching".
   if (distanceKm !== null && leadCoords?.approx && distanceKm > 1) distanceKm = null;
-  // Nothing from the map lookup: compare the lead and visited address text instead.
+  // No usable map result: compare the lead and visited address text instead.
+  // An identical address also overrides a "Not Matching" distance — the lookup
+  // places an area-level address at the area's centre, so a visit anywhere inside
+  // that same area can read several km away.
+  const addressText = leadAddress && visitedAddress ? addressTextMatch(leadAddress, visitedAddress) : null;
   const textMatch =
-    distanceKm === null && leadAddress && visitedAddress ? addressTextMatch(leadAddress, visitedAddress) : null;
+    distanceKm === null || (distanceKm > 1 && addressText === "same") ? addressText : null;
 
   let match: { icon: JSX.Element; label: string; cls: string } | null = null;
   if (textMatch === "same") {

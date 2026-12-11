@@ -92,6 +92,31 @@ describe("ActivityGeoStamp — cards that used to read “Not verifiable”", ()
   });
 });
 
+describe("ActivityGeoStamp — identical address but a far map point", () => {
+  it("reads as a match, not “Not Matching” (Vadodara Rural Taluka card, 3.2 km from the area centre)", async () => {
+    mockGeocoder(() => ({ lat: "22.2700", lon: "73.2100" })); // area centre ~3 km from the visit
+    renderStamp(
+      "Vadodara Rural Taluka, Vadodara, Gujarat, 390010, India",
+      "Vadodara Rural Taluka, Vadodara, Gujarat, 390010, India",
+      22.25084,
+      73.18468
+    );
+    expect(await screen.findByText("Match (same address)")).toBeTruthy();
+    expect(screen.queryByText(/Not Matching/)).toBeNull();
+  });
+
+  it("a different address still shows the distance", async () => {
+    mockGeocoder(() => ({ lat: "22.2700", lon: "73.2100" }));
+    renderStamp(
+      "Vadodara Rural Taluka, Vadodara, Gujarat, 390010, India",
+      "Atladara, Vadodara, Gujarat, 390012, India",
+      22.25084,
+      73.18468
+    );
+    expect(await screen.findByText(/^Not Matching \(/)).toBeTruthy();
+  });
+});
+
 describe("ActivityGeoStamp — existing behaviour is unchanged", () => {
   it("a lookup that lands next to the visit is still a distance match", async () => {
     mockGeocoder(() => ({ lat: "12.8627", lon: "77.5681" }));
