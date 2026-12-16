@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { eachMonthOfInterval, format } from "date-fns";
+import { buildUnlockedDayDeps, correctUnlockedDays } from "@/utils/unlockedDayDistance";
 
 export interface DailyBreakdownRow {
   date: string;
@@ -100,7 +101,18 @@ export function useExpenseSummaryRange(userId: string | undefined, start: Date, 
       );
 
       const allDaily = results.flatMap((d) => (d.daily || []) as DailyBreakdownRow[]);
-      const daily = allDaily.filter((d) => d.date >= startStr && d.date <= endStr);
+      let daily = allDaily.filter((d) => d.date >= startStr && d.date <= endStr);
+
+      // Days that were never checked out have no locked distance, so the server
+      // can only use its rough fallback (0.4 km where the GPS map shows 96 km).
+      // Use the GPS map's own distance for those days; on any failure the
+      // server's figures stand.
+      try {
+        const deps = await buildUnlockedDayDeps(userId!, startStr, endStr, format(new Date(), "yyyy-MM-dd"));
+        daily = await correctUnlockedDays(daily, deps);
+      } catch {
+        /* keep the server's figures */
+      }
 
       return {
         ta: daily.reduce((s, d) => s + Number(d.ta || 0), 0),
