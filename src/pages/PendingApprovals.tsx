@@ -6,6 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ArrowLeft, Check, X, Clock, Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { lockDayDistanceIfUnlocked } from "@/utils/lockDayDistance";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import RejectionReasonDialog from "@/components/RejectionReasonDialog";
@@ -184,6 +185,8 @@ export default function PendingApprovals() {
           status: "regularized", total_hours: totalHours,
           notes: `Regularized via request #${id.slice(0, 8)}`, regularized_request_id: id,
         }, { onConflict: "user_id,date" });
+        // Save the day's distance (same figure as the GPS map) so Expenses isn't left on the rough fallback.
+        await lockDayDistanceIfUnlocked(request.user_id, request.attendance_date || request.date);
       }
 
       const { error } = await supabase.from("regularization_requests").update({

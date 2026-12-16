@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { ArrowLeft, Check, X, User, Calendar, Users, ClipboardList, Settings, CalendarDays, FileText, BarChart3 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { lockDayDistanceIfUnlocked } from "@/utils/lockDayDistance";
 import { toast } from "sonner";
 import { format } from "date-fns";
 
@@ -304,6 +305,8 @@ export default function AttendanceManagement() {
           console.error("Error updating attendance:", attendanceError);
           throw attendanceError;
         }
+        // Save the day's distance (same figure as the GPS map) so Expenses isn't left on the rough fallback.
+        await lockDayDistanceIfUnlocked(request.user_id, request.attendance_date || request.date);
       }
 
       const updateData: any = {

@@ -76,7 +76,7 @@ const GPS_MAX_PAGES = 30;
 type DayPoint = TrackPoint & { date?: string };
 
 // Same select, ordering and paging as the GPS map (GPSTracking.tsx fetchAllGpsRows).
-async function fetchDayPoints(userId: string, date: string): Promise<DayPoint[]> {
+export async function fetchDayPoints(userId: string, date: string): Promise<DayPoint[]> {
   const rows: DayPoint[] = [];
   for (let page = 0; page < GPS_MAX_PAGES; page++) {
     const { data, error } = await supabase
@@ -94,10 +94,29 @@ async function fetchDayPoints(userId: string, date: string): Promise<DayPoint[]>
   return rows;
 }
 
-function shiftDate(date: string, days: number): string {
+export function shiftDate(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+/**
+ * The distance the GPS map shows for a day: attendance filter -> trajectory engine ->
+ * road snapping (validated trajectory distance when snapping is unavailable).
+ */
+export async function mapDistanceKm(points: DayPoint[], attendance: AttendanceRow[]): Promise<number> {
+  const sessionFiltered = filterPointsByAttendance(points as (TrackPoint & { date?: string })[], attendance);
+  const trajectory = processTrajectory(sessionFiltered);
+  let km = trajectory.trackedDistanceKm ?? 0;
+  if (trajectory.points.length >= 2) {
+    try {
+      const route = await getSnappedRoute(trajectory.segments);
+      if (route.distanceMeters != null) km = route.distanceMeters / 1000;
+    } catch {
+      /* snapping unavailable: validated trajectory distance, as on the map */
+    }
+  }
+  return km;
 }
 
 // Snapping calls Google, so a result is remembered until new points arrive for the day.
@@ -148,18 +167,7 @@ export async function buildUnlockedDayDeps(
       const cached = mapKmCache.get(cacheKey);
       if (cached != null) return cached;
 
-      // Exactly the GPS map's chain: attendance filter -> trajectory engine -> road snapping.
-      const sessionFiltered = filterPointsByAttendance(points as (TrackPoint & { date?: string })[], attendance);
-      const trajectory = processTrajectory(sessionFiltered);
-      let km = trajectory.trackedDistanceKm ?? 0;
-      if (trajectory.points.length >= 2) {
-        try {
-          const route = await getSnappedRoute(trajectory.segments);
-          if (route.distanceMeters != null) km = route.distanceMeters / 1000;
-        } catch {
-          /* snapping unavailable: validated trajectory distance, as on the map */
-        }
-      }
+      const km = await mapDistanceKm(points, attendance);
       mapKmCache.set(cacheKey, km);
       return km;
     },
