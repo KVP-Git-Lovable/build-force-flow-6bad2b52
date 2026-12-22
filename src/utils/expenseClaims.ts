@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { dayEndLegKm } from "@/utils/dayEndLeg";
 
 export type ClaimLineType = "travel" | "meeting" | "petty_cash" | "expense";
 export type ClaimStatus = "draft" | "submitted" | "approved" | "rejected";
@@ -71,7 +72,7 @@ export async function buildAutoLines(userId: string, date: string, excludeClaimI
 
   const { data: att } = await db
     .from("attendance")
-    .select("id, check_out_type, last_leg_distance_km, last_leg_time_mins")
+    .select("id, check_out_type, last_leg_distance_km, last_leg_time_mins, total_distance_km")
     .eq("user_id", userId)
     .eq("date", date)
     .maybeSingle();
@@ -118,8 +119,11 @@ export async function buildAutoLines(userId: string, date: string, excludeClaimI
   // end-of-day checkout never computes/stores last_leg_distance_km (see
   // useAttendance.ts checkOut() and the SQL run_auto_end_day()), so this
   // naturally produces no line for an automatic checkout.
-  if (att?.check_out_type === "manual" && att.last_leg_distance_km != null) {
-    const lastLegKm = Number(att.last_leg_distance_km);
+  const lastLegKmRaw = att?.check_out_type === "manual"
+    ? dayEndLegKm(att.total_distance_km, att.last_leg_distance_km, (acts || []).map((a: any) => a.travel_distance_km))
+    : 0;
+  if (att?.check_out_type === "manual" && lastLegKmRaw > 0) {
+    const lastLegKm = lastLegKmRaw;
     const { data: te } = await db.rpc("get_checkout_travel_expense", { _attendance_id: att.id });
     let checkoutAmount = 0;
     if (te && !te.is_no_vehicle) {

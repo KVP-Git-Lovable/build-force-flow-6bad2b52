@@ -265,6 +265,31 @@ export function useAttendance(userId: string | undefined) {
       console.warn("[Attendance] could not compute checkout travel leg:", e);
     }
 
+    // The measured leg is 0/blank when the last activity was completed after
+    // reaching home (the drive home sits inside that activity). The day's GPS
+    // total already contains it, so use total minus the activity legs.
+    try {
+      if (lockedDistanceKm != null && !(Number(lastLeg?.last_leg_distance_km) > 0)) {
+        const { dayEndLegKm } = await import("@/utils/dayEndLeg");
+        const { data: dayActs } = await supabase
+          .from("activity_events")
+          .select("travel_distance_km")
+          .eq("user_id", userId)
+          .eq("activity_date", today);
+        const rest = dayEndLegKm(lockedDistanceKm, null, (dayActs || []).map((a: any) => a.travel_distance_km));
+        if (rest > 0) {
+          lastLeg = {
+            last_leg_distance_km: rest,
+            last_leg_time_mins: lastLeg?.last_leg_time_mins ?? null,
+            last_leg_from_activity_id: lastLeg?.last_leg_from_activity_id ?? null,
+            last_leg_from_at: lastLeg?.last_leg_from_at ?? null,
+          };
+        }
+      }
+    } catch (e) {
+      console.warn("[Attendance] could not derive day-end leg:", e);
+    }
+
     const updateData: any = {
       check_out_time: now,
       check_out_location: location,

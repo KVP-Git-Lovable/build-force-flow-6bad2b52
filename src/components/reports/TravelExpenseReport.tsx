@@ -10,6 +10,7 @@ import type { ReportColumn } from "./reportTypes";
 import { DateFieldOption, PresetKey, presetLabel, useDateScope } from "./dateScope";
 import { useOutcomes } from "@/hooks/useOutcomes";
 import { fetchTaRates, rateForDate, type TaRate } from "@/hooks/useTaRates";
+import { dayEndLegKm } from "@/utils/dayEndLeg";
 
 const DATE_FIELDS: DateFieldOption[] = [
   { value: "activity_date", label: "Activity Date" },
@@ -39,6 +40,7 @@ interface Row {
   end_time: string | null;
   hours: number;
   amount: number;
+  day_end?: boolean;
 }
 
 const inr = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -108,8 +110,55 @@ export default function TravelExpenseReport() {
 
       const nameMap = new Map(scope.users.map((u) => [u.id, u.full_name]));
 
-      setRows(
-        (data || []).map((r) => {
+      // Day-end leg (last activity -> day end), only when every activity of the
+      // day is in the result (no activity-level filters), so the remainder of
+      // the GPS day total is not inflated by filtered-out activities.
+      const dayEndRows: Row[] = [];
+      const unfiltered = state.field === "activity_date" && actType === "all" && outcome === "all" && status === "all";
+      if (unfiltered && (data || []).length) {
+        const uids = Array.from(new Set((data || []).map((r) => r.user_id)));
+        const { data: atts } = await supabase
+          .from("attendance")
+          .select("user_id, date, check_out_type, check_out_time, total_distance_km, last_leg_distance_km, last_leg_time_mins")
+          .in("user_id", uids)
+          .gte("date", from)
+          .lte("date", to);
+        const byDay = new Map<string, number[]>();
+        (data || []).forEach((r) => {
+          const k = `${r.user_id}|${r.activity_date}`;
+          byDay.set(k, [...(byDay.get(k) || []), Number(r.travel_distance_km || 0)]);
+        });
+        (atts || []).forEach((a: any) => {
+          if (a.check_out_type !== "manual" || !a.check_out_time) return;
+          const legs = byDay.get(`${a.user_id}|${a.date}`);
+          if (!legs) return;
+          const km = dayEndLegKm(a.total_distance_km, a.last_leg_distance_km, legs);
+          if (km <= 0) return;
+          const dayRate = taRates.length ? rateForDate(taRates, a.date) : rate;
+          dayEndRows.push({
+            id: `dayend-${a.user_id}-${a.date}`,
+            full_name: scope.users.find((u) => u.id === a.user_id)?.full_name || "Unknown",
+            activity_date: a.date,
+            month: format(new Date(a.date), "MMM yyyy"),
+            activity_type: "Day end travel",
+            outcome: "-",
+            status: "completed",
+            customer: "Last activity to day end",
+            km,
+            is_manual: false,
+            travel_mins: Number(a.last_leg_time_mins || 0),
+            start_time: null,
+            end_time: a.check_out_time,
+            hours: 0,
+            rate: dayRate,
+            amount: km * dayRate,
+            day_end: true,
+          });
+        });
+      }
+
+      setRows([
+        ...(data || []).map((r) => {
           const manual = r.manual_distance_km != null;
           const km = Number((manual ? r.manual_distance_km : r.travel_distance_km) || 0);
           const dayRate = taRates.length ? rateForDate(taRates, r.activity_date) : rate;
@@ -130,9 +179,10 @@ export default function TravelExpenseReport() {
             hours: Number(r.total_hours || 0),
             rate: dayRate,
             amount: km * dayRate,
-          };
-        })
-      );
+          } as Row;
+        }),
+        ...dayEndRows,
+      ].sort((a, b) => (a.activity_date < b.activity_date ? 1 : a.activity_date > b.activity_date ? -1 : 0)));
       setGenerated(true);
     } catch {
       toast.error("Failed to generate report");
@@ -247,7 +297,7 @@ export default function TravelExpenseReport() {
       columns={columns}
       rows={rows}
       rowKey={(r) => r.id}
-      rowLink={(r) => `/activities?id=${r.id}`}
+      rowLink={(r) => (r.day_end ? null : `/activities?id=${r.id}`)}
       loading={loading || scope.loading}
       generated={generated}
       onGenerate={generate}
