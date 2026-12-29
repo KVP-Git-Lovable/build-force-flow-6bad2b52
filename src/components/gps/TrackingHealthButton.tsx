@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
-import { summarizeTrackingHealth, type DayHealth, type HealthEventRow } from "@/utils/trackingHealthSummary";
+import { summarizeTrackingHealth, type DayHealth, type HealthEventRow, type AttendanceDay } from "@/utils/trackingHealthSummary";
 
 interface Props {
   userId: string | null;
@@ -53,7 +53,27 @@ export function TrackingHealthButton({ userId, userLabel, from, to }: Props) {
         rows.push(...((data ?? []) as HealthEventRow[]));
         if (!data || data.length < 1000) break;
       }
-      setDays(summarizeTrackingHealth(rows));
+      const { data: att } = await supabase
+        .from("attendance")
+        .select("date, check_in_time, check_out_time")
+        .eq("user_id", userId)
+        .gte("date", from)
+        .lte("date", to);
+      const pointTimes: string[] = [];
+      for (let page = 0; page < 6; page++) {
+        const { data: pts, error: perr } = await supabase
+          .from("gps_tracking")
+          .select("timestamp")
+          .eq("user_id", userId)
+          .gte("timestamp", `${from}T00:00:00`)
+          .lte("timestamp", `${to}T23:59:59`)
+          .order("timestamp", { ascending: true })
+          .range(page * 1000, page * 1000 + 999);
+        if (perr) break;
+        pointTimes.push(...(pts ?? []).map((p: any) => p.timestamp as string));
+        if (!pts || pts.length < 1000) break;
+      }
+      setDays(summarizeTrackingHealth(rows, { attendance: (att ?? []) as AttendanceDay[], pointTimes }));
     } catch {
       setError(true);
       setDays(null);
@@ -85,8 +105,7 @@ export function TrackingHealthButton({ userId, userLabel, from, to }: Props) {
           {!loading && error && <p className="text-sm text-destructive py-4">Could not load the log. Try again.</p>}
           {!loading && !error && days && days.length === 0 && (
             <p className="text-sm text-muted-foreground py-4">
-              No tracking records for this range. Snapshots only start arriving after the user's app is updated
-              to a version that includes the health log.
+              No tracking records or check-ins for this range.
             </p>
           )}
           {!loading && !error && days && days.length > 0 && (

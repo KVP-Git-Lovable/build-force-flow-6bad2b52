@@ -31,7 +31,12 @@ const dayOf = (iso: string) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
 
+export interface AttendanceDay { date: string; check_in_time: string | null; check_out_time: string | null }
+export interface CoverageInput { attendance?: AttendanceDay[]; pointTimes?: string[] }
+export interface CoverageGap { from: string; to: string; minutes: number; resumedByAppOpen: boolean }
+
 export const SILENT_GAP_MIN = 30;
+export const COVERAGE_GAP_MIN = 30;
 export const NO_FIX_MIN = 15;
 
 export function findingsFromHeartbeat(d: any, platform: string | null): Finding[] {
@@ -53,12 +58,83 @@ export function findingsFromHeartbeat(d: any, platform: string | null): Finding[
   return out;
 }
 
-export function summarizeTrackingHealth(rows: HealthEventRow[]): DayHealth[] {
+const hmm = (iso: string) => {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+/**
+ * Works from data that always exists (check-in, GPS points, app restarts,
+ * platform), so a day gives an answer even with no health snapshots.
+ */
+export function coverageFindings(
+  att: AttendanceDay | undefined,
+  points: string[],
+  startTimes: string[],
+  platform: string | null
+): { findings: Finding[]; gaps: CoverageGap[] } {
+  const findings: Finding[] = [];
+  const gaps: CoverageGap[] = [];
+  const web = !!platform && /web/i.test(platform) && !/native/i.test(platform);
+  if (web) {
+    findings.push({
+      side: "phone",
+      text: "This user is on the WEB version (browser). It cannot record location while the browser/app is in the background or the screen is locked, so gaps are expected. They need the Android app.",
+    });
+  }
+  const pts = [...points].sort();
+  const t = (iso: string) => new Date(iso).getTime();
+  const checkIn = att?.check_in_time ?? null;
+  const end = att?.check_out_time ?? null;
+  if (checkIn && !pts.length) {
+    findings.push({
+      side: startTimes.length && !web ? "unknown" : "phone",
+      text: `Checked in at ${hmm(checkIn)} but NO GPS points reached the server${startTimes.length ? ` (the tracker started ${startTimes.length} time${startTimes.length === 1 ? "" : "s"}, last ${hmm(startTimes[startTimes.length - 1])})` : " and the tracker never started"}.`,
+    });
+  }
+  if (checkIn && pts.length) {
+    const lead = (t(pts[0]) - t(checkIn)) / 60000;
+    if (lead > 15) {
+      findings.push({ side: "phone", text: `Tracking began ${Math.round(lead)} min after check-in (check-in ${hmm(checkIn)}, first point ${hmm(pts[0])}) — that stretch was never recorded.` });
+    }
+  }
+  for (let i = 1; i < pts.length; i++) {
+    const m = (t(pts[i]) - t(pts[i - 1])) / 60000;
+    if (m > COVERAGE_GAP_MIN) {
+      const resumed = startTimes.some((s) => Math.abs(t(s) - t(pts[i])) <= 3 * 60000);
+      gaps.push({ from: pts[i - 1], to: pts[i], minutes: Math.round(m), resumedByAppOpen: resumed });
+    }
+  }
+  const big = [...gaps].sort((a, b) => b.minutes - a.minutes).slice(0, 3);
+  for (const g of big) {
+    findings.push({
+      side: web ? "phone" : g.resumedByAppOpen ? "phone" : "unknown",
+      text: `No GPS points ${hmm(g.from)}–${hmm(g.to)} (${g.minutes >= 60 ? `${Math.floor(g.minutes / 60)}h ${g.minutes % 60}m` : `${g.minutes} min`})${g.resumedByAppOpen ? " — tracking resumed only when the app was reopened, so the phone had suspended/closed it in the background." : "."}`,
+    });
+  }
+  if (gaps.length > 3) findings.push({ side: "unknown", text: `${gaps.length - 3} more gaps over ${COVERAGE_GAP_MIN} min.` });
+  const lastPt = pts[pts.length - 1];
+  const stop = end ?? null;
+  if (checkIn && lastPt && stop && (t(stop) - t(lastPt)) / 60000 > COVERAGE_GAP_MIN) {
+    findings.push({ side: web ? "phone" : "unknown", text: `Last GPS point ${hmm(lastPt)} but checked out at ${hmm(stop)} — the final ${Math.round((t(stop) - t(lastPt)) / 60000)} min were not recorded.` });
+  }
+  if (checkIn && !end && lastPt && (Date.now() - t(lastPt)) / 60000 > 120 && dayOf(checkIn) === dayOf(new Date().toISOString())) {
+    findings.push({ side: "unknown", text: `Still checked in, but the last GPS point was at ${hmm(lastPt)} (${Math.round((Date.now() - t(lastPt)) / 3600000)}h ago).` });
+  }
+  return { findings, gaps };
+}
+
+export function summarizeTrackingHealth(rows: HealthEventRow[], extra: CoverageInput = {}): DayHealth[] {
   const byDay = new Map<string, HealthEventRow[]>();
   for (const r of rows) {
     const k = dayOf(r.occurred_at);
     byDay.set(k, [...(byDay.get(k) || []), r]);
   }
+  // A checked-in day with no events at all must still get a verdict.
+  for (const a of extra.attendance ?? []) if (a.check_in_time && !byDay.has(a.date)) byDay.set(a.date, []);
+  const pointsByDay = new Map<string, string[]>();
+  for (const p of extra.pointTimes ?? []) pointsByDay.set(dayOf(p), [...(pointsByDay.get(dayOf(p)) || []), p]);
   const days: DayHealth[] = [];
   for (const [date, list] of byDay) {
     const sorted = [...list].sort((a, b) => a.occurred_at.localeCompare(b.occurred_at));
@@ -70,10 +146,16 @@ export function summarizeTrackingHealth(rows: HealthEventRow[]): DayHealth[] {
       if (g > maxGap) maxGap = g;
     }
     const last = hb[hb.length - 1];
-    const platform = last?.platform ?? sorted[sorted.length - 1]?.platform ?? null;
+    const platform = last?.platform ?? sorted[sorted.length - 1]?.platform ?? rows[rows.length - 1]?.platform ?? null;
+    const startTimes = sorted.filter((r) => r.event === "tracker_started").map((r) => r.occurred_at);
+    const att = (extra.attendance ?? []).find((a) => a.date === date);
+    const cov = coverageFindings(att, pointsByDay.get(date) ?? [], startTimes, platform);
     const findings: Finding[] = last ? findingsFromHeartbeat(last.details, platform) : [];
+    // Settings-level findings cover "web" already; avoid repeating the same warning.
+    const hasWeb = findings.some((f) => /web version/i.test(f.text));
+    findings.push(...cov.findings.filter((f) => !(hasWeb && /WEB version/.test(f.text))));
     if (!hb.length) {
-      findings.push({ side: "unknown", text: "No health snapshots this day (older app version, app never opened, or app killed before the first one)." });
+      findings.push({ side: "unknown", text: "Phone settings could not be read for this day: no health snapshots yet (the user's app/site has not been updated or opened since the log was added). The points above are what the data itself shows." });
     } else if (maxGap > SILENT_GAP_MIN) {
       findings.push({ side: "phone", text: `App went silent for up to ${Math.round(maxGap)} min — it was likely suspended/killed by the phone in the background.` });
     }

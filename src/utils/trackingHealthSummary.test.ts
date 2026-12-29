@@ -35,6 +35,27 @@ describe("summarizeTrackingHealth", () => {
   it("says so when a day has no snapshots", () => {
     const [day] = summarizeTrackingHealth([{ event: "tracker_started", details: {}, platform: "web-web", occurred_at: "2026-12-28T04:00:00Z" }]);
     expect(day.heartbeats).toBe(0);
-    expect(day.findings[0].text).toMatch(/No health snapshots/);
+    expect(day.findings.some((f) => /no health snapshots/i.test(f.text))).toBe(true);
+  });
+});
+
+describe("coverage verdict without snapshots", () => {
+  const D = (h: number, m = 0) => new Date(2026, 11, 28, h, m).toISOString();
+  it("explains a late start and a gap resumed by app reopen", () => {
+    const rows = [{ event: "tracker_started", details: {}, platform: "web-web", occurred_at: D(12, 55) }];
+    const [day] = summarizeTrackingHealth(rows, {
+      attendance: [{ date: "2026-12-28", check_in_time: D(9, 29), check_out_time: D(18, 18) }],
+      pointTimes: [D(12, 55), D(12, 56), D(13, 40), D(16, 0), D(18, 18)],
+    });
+    const text = day.findings.map((f) => f.text).join("\n");
+    expect(text).toMatch(/WEB version/);
+    expect(text).toMatch(/began 206 min after check-in/);
+    expect(text).toMatch(/No GPS points 16:00–18:18/);
+  });
+  it("gives a verdict for a checked-in day with no points and no events", () => {
+    const [day] = summarizeTrackingHealth([], {
+      attendance: [{ date: "2026-12-28", check_in_time: D(9, 16), check_out_time: null }],
+    });
+    expect(day.findings[0].text).toMatch(/NO GPS points reached the server/);
   });
 });
