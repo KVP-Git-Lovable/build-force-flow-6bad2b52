@@ -19,7 +19,7 @@ export async function lockDayDistanceIfUnlocked(userId: string, date: string): P
     // Read after the attendance write so the regularised times define the window.
     const { data: rows, error } = await supabase
       .from("attendance")
-      .select("date, check_in_time, check_out_time, total_distance_km")
+      .select("date, check_in_time, check_out_time, total_distance_km, check_in_location, check_out_location")
       .eq("user_id", userId)
       .gte("date", shiftDate(date, -1))
       .lte("date", date);

@@ -16,7 +16,7 @@
  */
 
 import { supabase } from "@/integrations/supabase/client";
-import { filterPointsByAttendance, type AttendanceRow } from "@/utils/attendanceGate";
+import { filterPointsByAttendance, withAttendanceAnchors, type AttendanceRow, type AttendanceAnchorRow } from "@/utils/attendanceGate";
 import { processTrajectory, type TrackPoint } from "@/utils/gpsDistance";
 import { getSnappedRoute } from "@/utils/googleRoute";
 import type { DailyBreakdownRow } from "@/hooks/useMonthlyExpenseSummary";
@@ -105,7 +105,10 @@ export function shiftDate(date: string, days: number): string {
  * road snapping (validated trajectory distance when snapping is unavailable).
  */
 export async function mapDistanceKm(points: DayPoint[], attendance: AttendanceRow[]): Promise<number> {
-  const sessionFiltered = filterPointsByAttendance(points as (TrackPoint & { date?: string })[], attendance);
+  const sessionFiltered = withAttendanceAnchors(
+    filterPointsByAttendance(points as (TrackPoint & { date?: string })[], attendance),
+    attendance as AttendanceAnchorRow[]
+  );
   const trajectory = processTrajectory(sessionFiltered);
   let km = trajectory.trackedDistanceKm ?? 0;
   if (trajectory.points.length >= 2) {
@@ -131,7 +134,7 @@ export async function buildUnlockedDayDeps(
   // One day of margin each side so the overnight rules in attendanceGate behave as on the map.
   const { data: att, error: attErr } = await supabase
     .from("attendance")
-    .select("date, check_in_time, check_out_time, total_distance_km")
+    .select("date, check_in_time, check_out_time, total_distance_km, check_in_location, check_out_location")
     .eq("user_id", userId)
     .gte("date", shiftDate(startStr, -1))
     .lte("date", shiftDate(endStr, 1));

@@ -30,7 +30,7 @@ import {
   GPS_PROCESSING_CONFIG,
   type ProcessedTrajectory,
 } from "@/utils/gpsDistance";
-import { filterPointsByAttendance } from "@/utils/attendanceGate";
+import { filterPointsByAttendance, withAttendanceAnchors } from "@/utils/attendanceGate";
 import { getGpsQueueStats, flushPendingGpsPoints, type GpsQueueStats } from "@/services/gpsSyncQueue";
 
 
@@ -278,7 +278,7 @@ export default function GPSTracking() {
         // Check-in windows live in `attendance` (activity_sessions is unused)
         supabase
           .from("attendance")
-          .select("date, check_in_time, check_out_time")
+          .select("date, check_in_time, check_out_time, check_in_location, check_out_location")
           .eq("user_id", userId)
           .gte("date", from)
           .lte("date", to),
@@ -302,13 +302,17 @@ export default function GPSTracking() {
       // Attendance gating: points inside a check-in window; a day with no
       // attendance record keeps its points rather than blanking the trail
       // (grace + open-session + overnight rules live in attendanceGate.ts).
-      const sessionFilteredPoints = filterPointsByAttendance(
-        points,
-        (attendanceRes.data || []) as {
-          date: string;
-          check_in_time: string | null;
-          check_out_time: string | null;
-        }[]
+      const attendanceRows = (attendanceRes.data || []) as {
+        date: string;
+        check_in_time: string | null;
+        check_out_time: string | null;
+        check_in_location?: unknown;
+        check_out_location?: unknown;
+      }[];
+      // Anchor with the check-in/out fix so an unrecorded stretch is bridged as an estimate.
+      const sessionFilteredPoints = withAttendanceAnchors(
+        filterPointsByAttendance(points, attendanceRows),
+        attendanceRows
       );
 
       // Validated-trajectory engine — shared algorithm on web, dashboard, APK
