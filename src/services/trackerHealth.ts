@@ -37,7 +37,11 @@ export type TrackerEvent =
   // The background native-retry loop (scheduleNativeRetry/retryNativeNow)
   // succeeded after an earlier failed/interrupted attempt — the screen-on
   // poll fallback is being torn down in favour of the real native watcher.
-  | "native_recovered";
+  | "native_recovered"
+  // Periodic snapshot of the phone/app state (permissions, battery, platform,
+  // tracker status, upload queue) so an admin can tell a phone-side problem
+  // from an app-side one. Written by trackerHeartbeat.ts only.
+  | "tracker_heartbeat";
 
 /** Don't spam the table: identical events are rate-limited per session. */
 const MIN_GAP_MS: Partial<Record<TrackerEvent, number>> = {
@@ -47,6 +51,7 @@ const MIN_GAP_MS: Partial<Record<TrackerEvent, number>> = {
   resume_recovery: 60_000,
   native_buffer_drained: 60_000,
   permission_status: 30 * 60_000,
+  tracker_heartbeat: 2 * 60_000,
 };
 
 const lastSentAt = new Map<TrackerEvent, number>();

@@ -20,6 +20,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { MapPin, AlertTriangle, RefreshCw, Clock, Navigation, CalendarIcon } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { TrackingIssuesButton } from "@/components/gps/TrackingIssuesButton";
+import { TrackingHealthButton } from "@/components/gps/TrackingHealthButton";
 import { getCurrentPosition, openAppSettings, isNative, prepareNativeLocationSettings } from "@/utils/nativePermissions";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
@@ -732,6 +733,12 @@ export default function GPSTracking() {
               gps_tracker_events, already written continuously by
               useGPSTracker.ts, scoped to the selected team member + range. */}
           <TrackingIssuesButton
+            userId={trackingSelectedUserId}
+            userLabel={trackingSelectedUserName}
+            from={displayFrom}
+            to={displayTo}
+          />
+          <TrackingHealthButton
             userId={trackingSelectedUserId}
             userLabel={trackingSelectedUserName}
             from={displayFrom}
